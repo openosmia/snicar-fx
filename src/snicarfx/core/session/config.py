@@ -378,7 +378,7 @@ class Spectral(BaseModel):
             confloat(ge=200, le=5000),
             confloat(ge=0.001, le=100) | Literal["1cm-1"],
         ]
-        | Literal["SENTINEL-3-OLCI", "PRISMA-HYC", "ENVISAT-MERIS"]
+        | Literal["SENTINEL-3-OLCI", "PRISMA-HYC", "ENVISAT-MERIS", "SENTINEL-2-MSI"]
     ) = Field(
         description=(
             "Spectral resolution of the output (continuous or sensor-based range)"
@@ -663,12 +663,15 @@ class Land(BaseModel):
         Field(description="Thickness of each vertical layer (meters)")
     )
 
-    LAYER_TYPE: conlist(conint(ge=0, le=2), min_length=1, max_length=100) = Field(
+    LAYER_TYPE: conlist(conint(ge=0, le=4), min_length=1, max_length=100) = Field(
         description="Type of each vertical layer",
         examples=(
-            "0 is ice grains, 1 is solid ice with Fresnel layer above and 2 "
-            "is solid ice without Fresnel layer. (!) Fresnel layers are not "
-            "available with multi-stream solvers."
+            "0 is ice spherical ice grains. 3 is ice grain with optical shape"
+            "from Robledano et al. 2023. 1 and 2 is spherical air inclusions"
+            "in ice with (1) and without (2) a Fresnel boundary above."
+            "3 is a random mixture of ice and air with exponential CLDs"
+            "(cf Malinka 2014)."
+            " (!) Layer 1 is not available with multi-stream solvers."
         ),
     )
 
@@ -688,7 +691,7 @@ class Land(BaseModel):
     ) = Field(
         description="Specific surface area of each vertical layer (m2 kg-1)",
         examples=(
-            "For ice surfaces (layer type > 0), the specific surface area will"
+            "For ice surfaces, the specific surface area will"
             " be directly related to the radius of a spherical air bubble. For"
             " snow surfaces, the specific surface area will be directly related"
             " to the radius of a spherical ice grain if the grain shape "
@@ -727,7 +730,7 @@ class Land(BaseModel):
         description="Ice grain or air bubble shape",
         examples=(
             "0 is sphere, 1 corresponds to the 'optical shape' from Robledano "
-            "et al 2023. For ice layers (layer type > 0), only the spherical "
+            "et al 2023. For ice layers, only the spherical "
             "shape is available. "
             "See https://github.com/openosmia/snicar-fx?tab=readme-ov-file#references "
             "for details."
@@ -740,28 +743,6 @@ class Land(BaseModel):
 
     # only fields validated here are allowed
     model_config = {"extra": "forbid"}
-
-    @model_validator(mode="after")
-    def check_grain_layer_compatibility(self):
-        """
-        Verify that the grain shape is 0 for ice layers (layer type > 0).
-        """
-
-        grain_shapes = np.array(self.GRAIN_SHAPE)
-        layer_types = np.array(self.LAYER_TYPE)
-
-        invalid = (layer_types != 0) & (grain_shapes == 1)
-
-        if np.any(invalid):
-            invalid_layers = np.where(invalid)[0] + 1
-
-            raise ValueError(
-                "Only spherical grain shape (=0) are allowed for ice layers "
-                f"(layer type > 1). Layers {invalid_layers} do not meet this "
-                "criterion."
-            )
-
-        return self
 
     @model_validator(mode="after")
     def check_ice_and_air_fraction_validity(self):

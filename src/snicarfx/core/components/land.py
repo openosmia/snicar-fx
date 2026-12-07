@@ -40,8 +40,8 @@ class LandColumn:
         Specific surface area of snow or ice in each layer (m2/kg).
     sfc : float
         Albedo of underlying surface (wavelength independent).
-    n_expansion : int
-        Order of expansion of the phase function.
+    n_expansion : int or None
+        Order of expansion of the phase function (None for two-stream).
     ref_idx_re : ndarray
         Real part of the ice refractive index.
     ref_idx_im : ndarray
@@ -59,7 +59,9 @@ class LandColumn:
     tau : ndarray
         Spectral optical thickness of each layer.
     ext_cff : ndarray
-        Spectral extinction coefficient of each layer.
+        Spectral mass extinction coefficient of each layer (m2/kg).
+    alpha : ndarray
+        Spectral absorption coefficient of each layer (m-1).
     layer_mass : ndarray
         Mass per unit area of each layer (kg/m2).
     laps: dict
@@ -106,11 +108,12 @@ class LandColumn:
         self.lwc = config.LAND.LWC
         self.ssa = config.LAND.SPECIFIC_SURFACE_AREA
         self.sfc = np.ones(self.nbr_wvl) * config.LAND.SFC
-
         self.n_expansion = None
 
         self.set_refractive_index()
-        self.set_diffuse_fresnel_coeffs()
+
+        if "two-stream" in config.SOLVER.TYPE:
+            self.set_diffuse_fresnel_coeffs()
 
         self.set_column_ops_without_laps()
 
@@ -157,6 +160,21 @@ class LandColumn:
             str("R_dif_fb_ice_" + self.rf_type)
         ].values
 
+    def load_legendre_moments_malinka2014(self):
+        """
+        Load and set diffuse Fresnel coefficients.
+
+        This method loads high-resolution Legendre moments of the phase function
+        from Malinka et al. 2014, and interpolates them to the required spectral
+        resolution.
+        """
+
+        legendre_moments_malinka2014 = xr.open_dataset(
+            f"{self.ROOT_PATH}/data/legendre_moments_CLD.nc"
+        ).interp(wvl=self._wavelengths)
+
+        return legendre_moments_malinka2014
+
     def set_column_ops_without_laps(self):
         """
         Compute optical properties of a clean snow/ice column (no particles).
@@ -172,54 +190,22 @@ class LandColumn:
         self.layer_mass = np.array(self.density) * np.array(self.thickness_profile)
         self.ss_alb = np.ones((self.nbr_lyr, self.nbr_wvl))
         self.ext_cff = np.ones((self.nbr_lyr, self.nbr_wvl))
+        self.alpha = np.ones((self.nbr_lyr, self.nbr_wvl))
         self.tau = np.ones((self.nbr_lyr, self.nbr_wvl))
         self.asm_prm = np.ones((self.nbr_lyr, self.nbr_wvl))
 
         for lyr in range(self.nbr_lyr):
-            if self.layer_type[lyr] > 0:  # air inclusions in ice
-                vlm_frac_ice = (self.density[lyr] - self.lwc[lyr] * 1000) / 917
-                vlm_frac_air = 1 - self.lwc[lyr] - vlm_frac_ice
-                eq_rds = (
-                    3 * vlm_frac_air / (self.ssa[lyr] * self.density[lyr])
-                )  # Eq from whicker
-                sca_cff_vlm_air_bbl = np.ones(self.nbr_wvl) * 2 * 0.75 / (eq_rds)
-                scattering_cff = sca_cff_vlm_air_bbl * vlm_frac_air / self.density[lyr]
 
-                abs_cff = (
-                    4
-                    * np.pi
-                    / (self._wavelengths)
-                    / self.density[lyr]
-                    * (
-                        vlm_frac_ice * self.ref_idx_im
-                        + self.lwc[lyr] * self.ref_idx_im_water
-                    )
-                )
+            if self.layer_type[lyr] in [0, 3]:  # ice grains in air
 
-                self.ss_alb[lyr, :] = scattering_cff / (scattering_cff + abs_cff)
-
-                # Kokhanovsky 2002 - spherical bubbles
-                self.asm_prm[lyr, :] = 0.49274 + 0.44466 / (
-                    0.69233 * np.sqrt(np.pi / 2)
-                ) * np.exp(-2 * ((1 / self.ref_idx_re - 1.04882) / 0.69233) ** 2)
-
-                self.asm_prm = np.clip(self.asm_prm, 0, 1)
-
-                self.ext_cff[lyr, :] = scattering_cff + abs_cff
-
-                self.tau[lyr, :] = self.ext_cff[lyr, :] * self.layer_mass[lyr]
-
-            else:  # ice grains in air
-                # under geometric optics assumptions, the extinction
-                # cross section is the extinction efficiency (=2) multiplied
-                # by the cross section K. To get the mass extinction coeff
-                # in m2 kg-1, we then divide by the particle volume V and the
-                # ice density D, i.e. ext = 2 * (K / V) / D.
-                # For convex grains, K = S / 4 with S the surface area of
-                # the ice grain (Eq. 2.47 in Kokhanovsky 2001).
-                # Since the is SSA = S / (V * D), then ext = 2 * SSA.
+                # Kokhanovsky 2001 geometric optics:
+                # ext_coeff (m2 kg-1) = 2 * K / (V * rho) = 2 * SSA
+                # 2 is ext efficiency, K is cross section, V is particle
+                # volume and rho is particle density.f or convex grains,
+                # cross section K = S / 4 with S the ice grain surface.
 
                 self.ext_cff[lyr, :] = self.ssa[lyr] / 2
+
                 self.tau[lyr, :] = self.layer_mass[lyr] * self.ext_cff[lyr, :]
 
                 k_eq = (
@@ -227,10 +213,11 @@ class LandColumn:
                     + (1 - self.lwc[lyr]) * self.ref_idx_im
                 )
 
-                # cf Eq. 7, 8 in Kokhanovsky 2024
-                # z = 4 * pi * k / wl * deff = 4 * pi * k / wl * 3 / 2 * V / K
-                # with V / K = 4 / (SSA * D)
+                self.alpha[lyr] = (
+                    4 * np.pi / (self._wavelengths) / self.density[lyr] * (k_eq)
+                )
 
+                # cf Eq. 7, 8 in Kokhanovsky 2024
                 z = (
                     4
                     * np.pi
@@ -242,7 +229,7 @@ class LandColumn:
                     / (self.ssa[lyr] * 917)
                 )
 
-                if self.grain_shape[lyr] == 0:
+                if self.layer_type[lyr] == 0:  # spheres
                     # Eq. 2.45 in Kokhanovsky 2001, Eq. 10 in Kokhanovsky 2024
                     eta = (
                         0.3639
@@ -258,8 +245,7 @@ class LandColumn:
                     b_tab = [1.11, 1.18, 1.24, 1.26, 1.29, 1.31, 1.33]
                     b = np.interp(self.ref_idx_re, n_tab, b_tab)
 
-                elif self.grain_shape[lyr] == 1:
-                    # Robledano 2023 measurements
+                elif self.layer_type[lyr] == 3:  # Robledano 2023 optical shape
                     self.asm_prm[lyr, :] = np.ones(self.nbr_wvl) * 0.815
                     b = self.ref_idx_re**2
 
@@ -291,6 +277,77 @@ class LandColumn:
                 phi = 2.0 / 3 * b / (1 - rho)
                 # Eq. 7 in Kokhanovsky and Macke 1997 (ss_alb = (1-Cabs)/Cext)
                 self.ss_alb[lyr, :] = 1 - 0.5 * (1 - rho) * (1 - np.exp(-z * phi))
+            elif self.layer_type[lyr] in [1, 2]:  # air inclusions in ice
+
+                vlm_frac_ice = (self.density[lyr] - self.lwc[lyr] * 1000) / 917
+                vlm_frac_air = 1 - self.lwc[lyr] - vlm_frac_ice
+
+                eq_rds = (
+                    3 * vlm_frac_air / (self.ssa[lyr] * self.density[lyr])
+                )  # Eq from whicker
+                sca_cff_vlm_air_bbl = np.ones(self.nbr_wvl) * 2 * 0.75 / (eq_rds)
+                scattering_cff = sca_cff_vlm_air_bbl * vlm_frac_air / self.density[lyr]
+
+                self.alpha[lyr] = (
+                    4
+                    * np.pi
+                    / (self._wavelengths)
+                    / self.density[lyr]
+                    * (
+                        (1 - self.lwc[lyr]) * self.ref_idx_im
+                        + self.lwc[lyr] * self.ref_idx_im_water
+                    )
+                )
+
+                # Kokhanovsky 2002 - spherical bubbles
+                self.asm_prm[lyr, :] = 0.49274 + 0.44466 / (
+                    0.69233 * np.sqrt(np.pi / 2)
+                ) * np.exp(-2 * ((1 / self.ref_idx_re - 1.04882) / 0.69233) ** 2)
+
+                self.asm_prm = np.clip(self.asm_prm, 0, 1)
+
+                self.ss_alb[lyr, :] = scattering_cff / (
+                    scattering_cff + self.alpha[lyr]
+                )
+
+                self.ext_cff[lyr, :] = scattering_cff + self.alpha[lyr]
+
+                self.tau[lyr, :] = self.ext_cff[lyr, :] * self.layer_mass[lyr]
+
+            elif self.layer_type[lyr] == 4:  # random mixture with exponential CLD
+
+                def t_diff(n):
+                    n2, n3, n4, n5, n6 = n**2, n**3, n**4, n**5, n**6
+                    return (
+                        2
+                        * (5 * n6 + 8 * n5 + 6 * n4 - 5 * n3 - n - 1)
+                        / (3 * (n3 + n2 + n + 1) * (n4 - 1))
+                        + (n2 * (n2 - 1) ** 2 / (n2 + 1) ** 3)
+                        * np.log((n + 1) / (n - 1))
+                        - (8 * n4 * (n4 + 1) / ((n4 - 1) ** 2 * (n2 + 1))) * np.log(n)
+                    )
+
+                self.alpha[lyr] = (
+                    4
+                    * np.pi
+                    * (
+                        (1 - self.lwc[lyr]) * self.ref_idx_im
+                        + self.lwc[lyr] * self.ref_idx_im_water
+                    )
+                    / (self._wavelengths)
+                )
+
+                mean_chord = 4 / (917 * self.ssa[lyr])
+
+                x = mean_chord * self.alpha[lyr] * self.ref_idx_re**2
+
+                self.ss_alb[lyr, :] = 1 - (x * t_diff(self.ref_idx_re)) / (
+                    x + t_diff(self.ref_idx_re)
+                )
+
+                self.ext_cff[lyr, :] = self.ssa[lyr] / 4
+
+                self.tau[lyr, :] = self.ext_cff[lyr, :] * self.layer_mass[lyr]
 
     def load_lap_properties(self):
         """
@@ -342,33 +399,63 @@ class LandColumn:
         the effect of light-absorbing particles.
 
         This method computes the combined optical properties of the snow/ice
-        matrix and the embedded LAPs, following two-stream approximation mixing
-        formulas. It adjusts optical thickness, single scattering albedo, and
-        asymmetry parameters.
+        matrix and the embedded LAPs.
         """
 
         lap_mass = np.array(self.layer_mass)[:, np.newaxis] * self.lap_concentrations
+        self.layer_mass = self.layer_mass - np.sum(lap_mass, axis=1)
 
+        mac_laps = self.lap_ext_cff * (1 - self.lap_ss_alb)
         tau_all_laps = lap_mass @ self.lap_ext_cff
-
-        ss_alb_all_laps = lap_mass @ (self.lap_ext_cff * self.lap_ss_alb)
-
-        asm_prm_all_laps = lap_mass @ (
+        scattering_all_laps = lap_mass @ (self.lap_ext_cff * self.lap_ss_alb)
+        asm_scattering_all_laps = lap_mass @ (
             self.lap_ext_cff * self.lap_ss_alb * self.lap_asm_prm
         )
+        alpha_laps = self.lap_concentrations @ mac_laps * 917
+        self.alpha = self.alpha + alpha_laps
 
-        self.layer_mass = self.layer_mass - np.sum(lap_mass, axis=1)
-        self.tau = self.layer_mass[:, np.newaxis] * self.ext_cff
+        for lyr in range(self.nbr_lyr):
 
-        tau_clean = self.tau.copy()
-        ss_alb_clean = self.ss_alb.copy()
-        asm_prm_clean = self.asm_prm.copy()
+            if self.layer_type[lyr] in [0, 1, 2, 3]:  # use SNICAR mixing
 
-        self.tau = tau_all_laps + tau_clean
-        self.ss_alb = (1 / self.tau) * (ss_alb_all_laps + (ss_alb_clean * tau_clean))
-        self.asm_prm = (1 / (self.tau * (self.ss_alb))) * (
-            asm_prm_all_laps + (asm_prm_clean * ss_alb_clean * tau_clean)
-        )
+                tau_nolaps = self.ext_cff[lyr, :] * self.layer_mass[lyr]
+                scattering_nolaps = self.ss_alb[lyr, :].copy() * tau_nolaps
+                asm_scattering_nolaps = self.asm_prm[lyr, :].copy() * scattering_nolaps
+
+                self.tau[lyr, :] = tau_nolaps + tau_all_laps[lyr, :]
+
+                self.ss_alb[lyr, :] = (1 / self.tau[lyr, :]) * (
+                    scattering_all_laps[lyr, :] + scattering_nolaps
+                )
+
+                self.asm_prm[lyr, :] = (
+                    1 / (self.tau[lyr, :] * self.ss_alb[lyr, :])
+                ) * (asm_scattering_all_laps[lyr, :] + (asm_scattering_nolaps))
+
+            elif self.layer_type[lyr] == 4:
+
+                def t_diff(n):
+                    n2, n3, n4, n5, n6 = n**2, n**3, n**4, n**5, n**6
+                    return (
+                        2
+                        * (5 * n6 + 8 * n5 + 6 * n4 - 5 * n3 - n - 1)
+                        / (3 * (n3 + n2 + n + 1) * (n4 - 1))
+                        + (n2 * (n2 - 1) ** 2 / (n2 + 1) ** 3)
+                        * np.log((n + 1) / (n - 1))
+                        - (8 * n4 * (n4 + 1) / ((n4 - 1) ** 2 * (n2 + 1))) * np.log(n)
+                    )
+
+                mean_chord = 4 / (917 * self.ssa[lyr])
+
+                x = mean_chord * self.alpha[lyr] * self.ref_idx_re**2
+
+                self.ss_alb[lyr, :] = 1 - (x * t_diff(self.ref_idx_re)) / (
+                    x + t_diff(self.ref_idx_re)
+                )
+
+                self.tau[lyr, :] = (
+                    self.ext_cff[lyr, :] * self.layer_mass[lyr] + tau_all_laps[lyr, :]
+                )
 
     def set_legendre_moments(self):
         """
@@ -378,6 +465,60 @@ class LandColumn:
         Henyey-Greenstein phase function.
         """
 
-        self.legendre_moments = (
-            self.asm_prm[None, :, :] ** np.arange(self.n_expansion + 2)[:, None, None]
+        self.legendre_moments = np.zeros(
+            (self.n_expansion + 2, self.nbr_lyr, self.nbr_wvl)
         )
+
+        hg_layers = np.where(np.array(self.layer_type) < 4)[0]
+        cld_layers = np.where(np.array(self.layer_type) == 4)[0]
+
+        if len(hg_layers) > 0:
+
+            # self.legendre_moments[:, hg_layers, :] = (
+            #     self.asm_prm[None,
+            #                  hg_layers,
+            #                  :] ** np.arange(
+            #                      self.n_expansion + 2)[:, None, None]
+
+            g1 = np.ones_like(self.asm_prm) * 0.85
+            g2 = np.ones_like(self.asm_prm) * -0.5
+            f = 0.97
+
+            self.legendre_moments[:, hg_layers, :] = (
+                f
+                * g1[None, hg_layers, :]
+                ** np.arange(self.n_expansion + 2)[:, None, None]
+                + (1 - f)
+                * g2[None, hg_layers, :]
+                ** np.arange(self.n_expansion + 2)[:, None, None]
+            )
+
+        if len(cld_layers) > 0:
+
+            legendre_moments_data = self.load_legendre_moments_malinka2014()
+
+            r_in_l_moments = legendre_moments_data[f"r_in_l_{self.rf_type}"].values
+            r_out_l_moments = legendre_moments_data[f"r_out_l_{self.rf_type}"].values
+            t_out_l_moments = legendre_moments_data[f"t_out_l_{self.rf_type}"].values
+
+            for expansion_order in range(self.n_expansion + 2):
+                for lyr in cld_layers:
+                    mean_chord = 4 / (917 * self.ssa[lyr])
+                    denom = (
+                        1.0
+                        + self.alpha[lyr, :] * mean_chord
+                        - r_in_l_moments[expansion_order, :]
+                    )
+                    scattering_term = t_out_l_moments[expansion_order, :] ** 2 / denom
+                    self.legendre_moments[expansion_order, lyr, :] = (
+                        1.0 / self.ss_alb[lyr, :]
+                    ) * (
+                        r_out_l_moments[expansion_order, :]
+                        + (1.0 / self.ref_idx_re**2) * scattering_term
+                    )
+
+            # asymmetry parameter (! accounting for diffraction, not used
+            # in the phase function)
+            self.asm_prm[cld_layers, :] = (
+                self.legendre_moments[1, cld_layers, :] + 1
+            ) / 2

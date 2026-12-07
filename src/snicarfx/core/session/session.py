@@ -150,6 +150,11 @@ class Session:
             elif self.config.SPECTRAL.RESOLUTION == "ENVISAT-MERIS":
                 srf_file_path = f"{srf_base_path}/ENVISAT_MERIS_SRF.nc4"
 
+            elif self.config.SPECTRAL.RESOLUTION == "SENTINEL-2-MSI":
+                srf_file_path = (
+                    f"{srf_base_path}/SENTINEL-2-SPECTRAL-RESPONSE-FUNCTIONS-V5.nc4"
+                )
+
             ds = xr.open_dataset(srf_file_path)
 
             self._wavelengths_srf = ds.mean_spectral_response_function_wavelength.values
