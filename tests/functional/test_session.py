@@ -15,7 +15,7 @@ import xarray as xr
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from snicarfx import Session
+from snicarfx import Config, Session
 from snicarfx.core import AtmosphereColumn, LandColumn, SolarIrradiance
 
 
@@ -91,6 +91,7 @@ def test_run_solver_routing_multistream_ada(test_input_file_multistream_uncouple
 
     assert isinstance(results, dict)
     assert "albedo_boa" in results
+
 
 def test_run_output_formats(session_multistream_coupled):
     """
@@ -253,8 +254,8 @@ def test_apply_spectral_response_function(session_multistream_coupled):
     assert not np.array_equal(session.outputs["albedo_toa"], original_albedo[:n_bands])
 
 
-def test_get_package_root(session_multistream_coupled):
-    package_root = session_multistream_coupled.get_package_root()
+def test_get_package_root():
+    package_root = Config.get_package_root()
 
     assert "snicar-fx" in package_root.parts
 
@@ -550,18 +551,15 @@ def test_update_api_immutable_laps(
     with pytest.raises(ValueError):
         update_method(updates)
 
-def test_compute_band_average(
-    session_multistream_coupled
-):
+
+def test_compute_band_average(session_multistream_coupled):
     """
     Verify that the different spectral modes run.
     """
 
     session = copy.deepcopy(session_multistream_coupled)
-    
-    session.config.SPECTRAL.MODE = (
-        "band-srf-solar-weighted-mean"
-        )
+
+    session.config.SPECTRAL.MODE = "band-srf-solar-weighted-mean"
     session.land = LandColumn(session.config)
     session.solar = SolarIrradiance(session.config)
     session.atmosphere = AtmosphereColumn(session.config)
@@ -570,4 +568,3 @@ def test_compute_band_average(
     assert np.all(np.isfinite(session.solar.total_irradiance))
     assert np.all(np.isfinite(session.land.tau))
     assert np.all(np.isfinite(session.atmosphere.tau))
-

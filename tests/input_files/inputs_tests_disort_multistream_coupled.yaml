@@ -34,7 +34,6 @@ LAND:
   DENSITY: [650, 650, 650] 
   SPECIFIC_SURFACE_AREA: [1, 1, 1] 
   LWC: [0, 0, 0] 
-  GRAIN_SHAPE: [0, 0, 0] 
   RF_TYPE: "Coop21" 
   SFC: 0 
   ALTITUDE: 0.0 

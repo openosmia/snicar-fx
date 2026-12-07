@@ -5,8 +5,6 @@ https://github.com/openosmia/snicar-fx
 
 """
 
-import pathlib
-import sys
 from datetime import datetime, timezone
 from importlib.metadata import version
 
@@ -55,7 +53,7 @@ class Session:
         self.config = Config.from_yaml(input_file)
 
         # set module root path for data loading
-        self.config._ROOT_PATH = self.get_package_root()
+        self.config._ROOT_PATH = Config.get_package_root()
 
         # set spectral parameters based on user input
         self._set_spectral_array()
@@ -140,6 +138,39 @@ class Session:
                     self.config._wavelengths_land = center_wavelength_homogeneous
 
         elif isinstance(self.config.SPECTRAL.RESOLUTION, str):
+
+            # file-based spectral resolution, no SRF involved
+            if self.config.RESOLUTION_FILE is not None:
+                bands = self.config.RESOLUTION_FILE.BANDS
+                lower = np.array([bands[k][0] for k in sorted(bands)])
+                upper = np.array([bands[k][1] for k in sorted(bands)])
+                centre = (lower + upper) / 2
+
+                # fine 1cm-1 grid over the full span, restricted to wavelengths
+                # covered by at least one band (matters only if bands are not
+                # contiguous, but always safe)
+                wavelength_1cm_m1 = (
+                    1e7
+                    / np.arange(
+                        1 / (upper.max() * 1e-7),
+                        1 / (lower.min() * 1e-7),
+                        1,
+                    )[::-1]
+                )
+                mask = (
+                    (wavelength_1cm_m1[:, None] >= lower)
+                    & (wavelength_1cm_m1[:, None] <= upper)
+                ).any(axis=1)
+                restricted_wavelength_1cm_m1 = wavelength_1cm_m1[mask]
+
+                self.config._wavelengths_solar = restricted_wavelength_1cm_m1
+                self.config._wavelengths_atmosphere = restricted_wavelength_1cm_m1
+                self.config._wavelengths_land = restricted_wavelength_1cm_m1
+                self.config._wavelengths = centre
+
+                self._band_ranges = np.column_stack((lower, upper, centre))
+                return
+
             srf_base_path = f"{self.config._ROOT_PATH}/data/satellite_SRFs"
             if self.config.SPECTRAL.RESOLUTION == "SENTINEL-3-OLCI":
                 srf_file_path = f"{srf_base_path}/S3A_OL_SRF_20160713_mean_rsr.nc4"
@@ -638,16 +669,6 @@ class Session:
                 self.outputs = self.format_multistream_results_to_xarray()
 
         return self.outputs
-
-    @staticmethod
-    def get_package_root() -> pathlib.Path:
-        """
-        Return the root path of the snicarfx package.
-        """
-        snicarfx_module = sys.modules["snicarfx"]
-        snicarfx_root_path = pathlib.Path(snicarfx_module.__file__).resolve().parents[2]
-
-        return snicarfx_root_path
 
     def format_twostream_results_to_xarray(self) -> xr.Dataset:
         """

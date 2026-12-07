@@ -6,9 +6,10 @@ https://github.com/openosmia/snicar-fx
 """
 
 import pathlib
+import sys
 import textwrap
 from types import UnionType
-from typing import Literal, Union, get_args, get_origin
+from typing import ClassVar, Literal, Union, get_args, get_origin
 
 import numpy as np
 import yaml
@@ -378,7 +379,13 @@ class Spectral(BaseModel):
             confloat(ge=200, le=5000),
             confloat(ge=0.001, le=100) | Literal["1cm-1"],
         ]
-        | Literal["SENTINEL-3-OLCI", "PRISMA-HYC", "ENVISAT-MERIS", "SENTINEL-2-MSI"]
+        | Literal[
+            "SENTINEL-3-OLCI",
+            "PRISMA-HYC",
+            "ENVISAT-MERIS",
+            "SENTINEL-2-MSI",
+            "OPENIFS-6BANDS",
+        ]
     ) = Field(
         description=(
             "Spectral resolution of the output (continuous or sensor-based range)"
@@ -663,14 +670,15 @@ class Land(BaseModel):
         Field(description="Thickness of each vertical layer (meters)")
     )
 
-    LAYER_TYPE: conlist(conint(ge=0, le=4), min_length=1, max_length=100) = Field(
+    LAYER_TYPE: conlist(conint(ge=0, le=5), min_length=1, max_length=100) = Field(
         description="Type of each vertical layer",
         examples=(
             "0 is ice spherical ice grains. 3 is ice grain with optical shape"
             "from Robledano et al. 2023. 1 and 2 is spherical air inclusions"
             "in ice with (1) and without (2) a Fresnel boundary above."
-            "3 is a random mixture of ice and air with exponential CLDs"
-            "(cf Malinka 2014)."
+            "4 is a random mixture of ice and air with exponential CLDs"
+            "(cf Malinka 2014). 5 is air inclusions in ice with a custom"
+            "phase function."
             " (!) Layer 1 is not available with multi-stream solvers."
         ),
     )
@@ -695,7 +703,7 @@ class Land(BaseModel):
             " be directly related to the radius of a spherical air bubble. For"
             " snow surfaces, the specific surface area will be directly related"
             " to the radius of a spherical ice grain if the grain shape "
-            "if spherical."
+            "if spherical (layer type of 0)."
         ),
     )
 
@@ -723,17 +731,6 @@ class Land(BaseModel):
         description="Reflectance of lower boundary of ice/snow column",
         examples=(
             "The reflectance is assumed Lambertian and constant with the wavelength."
-        ),
-    )
-
-    GRAIN_SHAPE: conlist(conint(ge=0, le=1), min_length=1, max_length=100) = Field(
-        description="Ice grain or air bubble shape",
-        examples=(
-            "0 is sphere, 1 corresponds to the 'optical shape' from Robledano "
-            "et al 2023. For ice layers, only the spherical "
-            "shape is available. "
-            "See https://github.com/openosmia/snicar-fx?tab=readme-ov-file#references "
-            "for details."
         ),
     )
 
@@ -770,6 +767,39 @@ class Land(BaseModel):
         return self
 
 
+class SpectralResolutionFile(BaseModel):
+    """
+    Pydantic BaseModel class defining the valid ranges and types
+    for a spectral resolution specified by the user through a yaml
+    file in data/spectral_resolutions.
+    """
+
+    TITLE: str
+    DESCRIPTION: str
+    REFERENCE: list[str]
+    UNITS: Literal["nm"]
+    BANDS: dict[int, tuple[float, float]]
+
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def check_bands(self):
+        # each band must have a positive width (lower < upper)
+        for k, (lower, upper) in self.BANDS.items():
+            if lower >= upper:
+                raise ValueError(
+                    f"Band {k} has invalid bounds: lower ({lower}) must be "
+                    f"strictly lower than upper ({upper})."
+                )
+
+        # bands must be numbered contiguously from 1
+        keys = sorted(self.BANDS)
+        if keys != list(range(1, len(keys) + 1)):
+            raise ValueError("BANDS must be numbered contiguously from 1")
+
+        return self
+
+
 class Config(BaseModel):
     """
     Pydantic BaseModel class combining the SOLVER, SPECTRAL, SOLAR, ATMOSPHERE
@@ -782,12 +812,38 @@ class Config(BaseModel):
     ATMOSPHERE: Atmosphere
     LAND: Land
 
+    # resolution file, validated as a normal field (excluded from model_dump)
+    RESOLUTION_FILE: SpectralResolutionFile | None = Field(default=None, exclude=True)
+
+    # resolution keys that point to a data/spectral_resolutions/*.yaml file
+    _BAND_FILE_RESOLUTIONS: ClassVar[set[str]] = {"OPENIFS-6BANDS"}
+
+    _ROOT_PATH: pathlib.Path | None = PrivateAttr(default=None)
     _wavelengths_land: np.ndarray | None = PrivateAttr(default=None)
     _wavelengths_solar: np.ndarray | None = PrivateAttr(default=None)
     _wavelengths_atmosphere: np.ndarray | None = PrivateAttr(default=None)
-    _ROOT_PATH: pathlib.Path | None = PrivateAttr(default=None)
 
     model_config = {"extra": "forbid"}
+
+    @staticmethod
+    def get_package_root() -> pathlib.Path:
+        """Return the root path of the snicarfx package."""
+        snicarfx_module = sys.modules["snicarfx"]
+        return pathlib.Path(snicarfx_module.__file__).resolve().parents[2]
+
+    @model_validator(mode="before")
+    @classmethod
+    def load_resolution_file(cls, data):
+        """Load and attach the spectral-resolution file for band-file keys."""
+        if not isinstance(data, dict):
+            return data
+        res = data.get("SPECTRAL", {}).get("RESOLUTION")
+        if isinstance(res, str) and res in cls._BAND_FILE_RESOLUTIONS:
+            root = cls.get_package_root()
+            path = root / "data" / "spectral_resolutions" / f"{res}.yaml"
+            with open(path) as f:
+                data["RESOLUTION_FILE"] = yaml.load(f, Loader=yaml.FullLoader)
+        return data
 
     @model_validator(mode="after")
     def check_saa_requirement(self):
@@ -873,7 +929,6 @@ class Config(BaseModel):
             self.LAND.DENSITY,
             self.LAND.SPECIFIC_SURFACE_AREA,
             self.LAND.LWC,
-            self.LAND.GRAIN_SHAPE,
         ]
         lengths = {len(lst) for lst in land_lists}
 
@@ -1121,6 +1176,10 @@ class Config(BaseModel):
         # loop over all model fields (then prints all info if sub-field,
         # and print only name if upper-level field)
         for name, field in model.model_fields.items():
+
+            if name == "RESOLUTION_FILE":
+                continue
+
             o = get_origin(field.annotation)
             is_nested, target, is_root = False, None, False
             for c in (

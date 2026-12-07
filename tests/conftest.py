@@ -14,7 +14,7 @@ import pytest
 import xarray as xr
 import yaml
 
-from snicarfx import Session
+from snicarfx import Config, Session
 from snicarfx.cli.download import ZENODO_RECORD
 from snicarfx.core import AtmosphereColumn, LandColumn, SolarIrradiance
 
@@ -27,11 +27,15 @@ TEST_INPUT_FILE_MULTISTREAM_COUPLED = (
     "./tests/input_files/inputs_tests_disort_multistream_coupled.yaml"
 )
 
+# path to available spectral resolution files
+SPECTRAL_RESOLUTIONS_DIR = "./data/spectral_resolutions"
+SPECTRAL_RESOLUTION_FILES = sorted(glob.glob(f"{SPECTRAL_RESOLUTIONS_DIR}/*.yaml"))
+
 # API URL to test download of zenodo data archive
 API_URL = f"https://zenodo.org/api/records/{ZENODO_RECORD}"
 
 # list all available example scripts to be tested
-PACKAGE_ROOT = Session.get_package_root()
+PACKAGE_ROOT = Config.get_package_root()
 EXAMPLES_DIR = PACKAGE_ROOT / "examples"
 EXAMPLE_SCRIPTS = sorted(glob.glob(f"{EXAMPLES_DIR}/*/*.py"))
 
@@ -52,6 +56,15 @@ def test_input_file_multistream_uncoupled():
 def test_input_file_multistream_coupled():
     """Fetch path to the test input file for multi-stream coupled configuration."""
     return TEST_INPUT_FILE_MULTISTREAM_COUPLED
+
+
+@pytest.fixture(
+    params=SPECTRAL_RESOLUTION_FILES,
+    ids=lambda p: Path(p).stem,
+)
+def spectral_resolution_file(request):
+    """Provide the path to each available spectral-resolution file."""
+    return request.param
 
 
 @pytest.fixture(scope="module")
@@ -267,8 +280,7 @@ def multistream_pythonicdisort_params(request):
             "value": {"H2O": 9},
         },
         # LAND
-        {"component": "LAND", "field": "LAYER_TYPE", "value": (0, 0, 0)},
-        {"component": "LAND", "field": "GRAIN_SHAPE", "value": (0, 0, 0)},
+        {"component": "LAND", "field": "LAYER_TYPE", "value": (5, 5, 5)},
         {"component": "LAND", "field": "RF_TYPE", "value": "Pic16"},
         {"component": "LAND", "field": "LWC", "value": (0.01, 0.01, 0.01)},
         {"component": "LAND", "field": "THICKNESS", "value": (0.07, 0.04, 0.1)},

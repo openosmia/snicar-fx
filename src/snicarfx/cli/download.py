@@ -10,7 +10,7 @@ import sys
 
 import pooch
 
-from snicarfx import Session
+from snicarfx import Config
 
 ZENODO_RECORD = "20457918"
 ARCHIVE_NAME = "snicar-fx-data.zip"
@@ -37,7 +37,7 @@ def main():
     )
 
     # extract to snicar-fx package root
-    extract_path = Session.get_package_root()
+    extract_path = Config.get_package_root()
 
     print(f"Downloading {ARCHIVE_NAME} (Version: {DATA_VERSION_HASH}...)")
     print(f"Extracting to: {extract_path}")

@@ -1,0 +1,22 @@
+TITLE: "OIFS 6-band shortwave surface albedo spectral scheme"
+
+DESCRIPTION: >
+  Six-band shortwave spectral discretisation used by the surface
+  module (ecLand), mapped onto the 14-band RRTM atmosphere (ecRad)
+  via precomputed spectral weights.
+
+REFERENCE:
+  - "Hogan and Bozzo (2018), JAMES, doi:10.1029/2018MS001364"
+  - "IFS Documentation Cy50r1, 2.4.5, url:https://www.ecmwf.int/en/elibrary/81734-ifs-documentation-cy50r1-part-4-physical-processes, 12 May 2026"
+
+UNITS: nm
+
+BANDS:
+  1: [180.0, 250.0]
+  2: [250.0, 440.0]
+  3: [440.0, 690.0]
+  4: [690.0, 1190.0]
+  5: [1190.0, 2380.0]
+  6: [2380.0, 4000.0]
+
+  
