@@ -32,8 +32,6 @@ class LandColumn:
         Density of snow/ice for each layer (kg/m3).
     rf_type : str
         Source of refractive index data.
-    grain_shape : list
-        Identifier for grain shape model for each layer.
     lwc : list
         Liquid water content fraction for each layer.
     ssa : list
@@ -104,7 +102,6 @@ class LandColumn:
         self.thickness_profile = config.LAND.THICKNESS
         self.density = config.LAND.DENSITY
         self.rf_type = config.LAND.RF_TYPE
-        self.grain_shape = config.LAND.GRAIN_SHAPE
         self.lwc = config.LAND.LWC
         self.ssa = config.LAND.SPECIFIC_SURFACE_AREA
         self.sfc = np.ones(self.nbr_wvl) * config.LAND.SFC
@@ -213,9 +210,7 @@ class LandColumn:
                     + (1 - self.lwc[lyr]) * self.ref_idx_im
                 )
 
-                self.alpha[lyr] = (
-                    4 * np.pi / (self._wavelengths) / self.density[lyr] * (k_eq)
-                )
+                self.alpha[lyr] = 4 * np.pi / (self._wavelengths) * (k_eq)
 
                 # cf Eq. 7, 8 in Kokhanovsky 2024
                 z = (
@@ -277,7 +272,8 @@ class LandColumn:
                 phi = 2.0 / 3 * b / (1 - rho)
                 # Eq. 7 in Kokhanovsky and Macke 1997 (ss_alb = (1-Cabs)/Cext)
                 self.ss_alb[lyr, :] = 1 - 0.5 * (1 - rho) * (1 - np.exp(-z * phi))
-            elif self.layer_type[lyr] in [1, 2]:  # air inclusions in ice
+
+            elif self.layer_type[lyr] in [1, 2, 5]:  # air inclusions in ice
 
                 vlm_frac_ice = (self.density[lyr] - self.lwc[lyr] * 1000) / 917
                 vlm_frac_air = 1 - self.lwc[lyr] - vlm_frac_ice
@@ -285,6 +281,7 @@ class LandColumn:
                 eq_rds = (
                     3 * vlm_frac_air / (self.ssa[lyr] * self.density[lyr])
                 )  # Eq from whicker
+
                 sca_cff_vlm_air_bbl = np.ones(self.nbr_wvl) * 2 * 0.75 / (eq_rds)
                 scattering_cff = sca_cff_vlm_air_bbl * vlm_frac_air / self.density[lyr]
 
@@ -292,25 +289,29 @@ class LandColumn:
                     4
                     * np.pi
                     / (self._wavelengths)
-                    / self.density[lyr]
                     * (
                         (1 - self.lwc[lyr]) * self.ref_idx_im
                         + self.lwc[lyr] * self.ref_idx_im_water
                     )
                 )
 
-                # Kokhanovsky 2002 - spherical bubbles
-                self.asm_prm[lyr, :] = 0.49274 + 0.44466 / (
-                    0.69233 * np.sqrt(np.pi / 2)
-                ) * np.exp(-2 * ((1 / self.ref_idx_re - 1.04882) / 0.69233) ** 2)
+                if self.layer_type[lyr] < 5:
+                    # Kokhanovsky 2002 - spherical bubbles
+                    self.asm_prm[lyr, :] = 0.49274 + 0.44466 / (
+                        0.69233 * np.sqrt(np.pi / 2)
+                    ) * np.exp(-2 * ((1 / self.ref_idx_re - 1.04882) / 0.69233) ** 2)
+                    self.asm_prm[lyr, :] = np.clip(self.asm_prm[lyr, :], 0, 1)
 
-                self.asm_prm = np.clip(self.asm_prm, 0, 1)
+                elif self.layer_type[lyr] == 5:
+                    self.asm_prm[lyr, :] = 0.85 * 0.97 - 0.5 * 0.03
 
                 self.ss_alb[lyr, :] = scattering_cff / (
-                    scattering_cff + self.alpha[lyr]
+                    scattering_cff + self.alpha[lyr] / self.density[lyr]
                 )
 
-                self.ext_cff[lyr, :] = scattering_cff + self.alpha[lyr]
+                self.ext_cff[lyr, :] = (
+                    scattering_cff + self.alpha[lyr] / self.density[lyr]
+                )
 
                 self.tau[lyr, :] = self.ext_cff[lyr, :] * self.layer_mass[lyr]
 
@@ -416,7 +417,7 @@ class LandColumn:
 
         for lyr in range(self.nbr_lyr):
 
-            if self.layer_type[lyr] in [0, 1, 2, 3]:  # use SNICAR mixing
+            if self.layer_type[lyr] in [0, 1, 2, 3, 5]:  # use SNICAR mixing
 
                 tau_nolaps = self.ext_cff[lyr, :] * self.layer_mass[lyr]
                 scattering_nolaps = self.ss_alb[lyr, :].copy() * tau_nolaps
@@ -469,27 +470,29 @@ class LandColumn:
             (self.n_expansion + 2, self.nbr_lyr, self.nbr_wvl)
         )
 
-        hg_layers = np.where(np.array(self.layer_type) < 4)[0]
+        single_hg_layers = np.where(np.array(self.layer_type) < 4)[0]
+        double_hg_layers = np.where(np.array(self.layer_type) == 5)[0]
         cld_layers = np.where(np.array(self.layer_type) == 4)[0]
 
-        if len(hg_layers) > 0:
+        if len(single_hg_layers) > 0:
 
-            # self.legendre_moments[:, hg_layers, :] = (
-            #     self.asm_prm[None,
-            #                  hg_layers,
-            #                  :] ** np.arange(
-            #                      self.n_expansion + 2)[:, None, None]
+            self.legendre_moments[:, single_hg_layers, :] = (
+                self.asm_prm[None, single_hg_layers, :]
+                ** np.arange(self.n_expansion + 2)[:, None, None]
+            )
+
+        if len(double_hg_layers) > 0:
 
             g1 = np.ones_like(self.asm_prm) * 0.85
             g2 = np.ones_like(self.asm_prm) * -0.5
             f = 0.97
 
-            self.legendre_moments[:, hg_layers, :] = (
+            self.legendre_moments[:, double_hg_layers, :] = (
                 f
-                * g1[None, hg_layers, :]
+                * g1[None, double_hg_layers, :]
                 ** np.arange(self.n_expansion + 2)[:, None, None]
                 + (1 - f)
-                * g2[None, hg_layers, :]
+                * g2[None, double_hg_layers, :]
                 ** np.arange(self.n_expansion + 2)[:, None, None]
             )
 

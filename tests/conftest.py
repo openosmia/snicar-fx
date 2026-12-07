@@ -267,8 +267,7 @@ def multistream_pythonicdisort_params(request):
             "value": {"H2O": 9},
         },
         # LAND
-        {"component": "LAND", "field": "LAYER_TYPE", "value": (0, 0, 0)},
-        {"component": "LAND", "field": "GRAIN_SHAPE", "value": (0, 0, 0)},
+        {"component": "LAND", "field": "LAYER_TYPE", "value": (5, 5, 5)},
         {"component": "LAND", "field": "RF_TYPE", "value": "Pic16"},
         {"component": "LAND", "field": "LWC", "value": (0.01, 0.01, 0.01)},
         {"component": "LAND", "field": "THICKNESS", "value": (0.07, 0.04, 0.1)},

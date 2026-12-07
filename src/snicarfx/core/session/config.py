@@ -663,14 +663,15 @@ class Land(BaseModel):
         Field(description="Thickness of each vertical layer (meters)")
     )
 
-    LAYER_TYPE: conlist(conint(ge=0, le=4), min_length=1, max_length=100) = Field(
+    LAYER_TYPE: conlist(conint(ge=0, le=5), min_length=1, max_length=100) = Field(
         description="Type of each vertical layer",
         examples=(
             "0 is ice spherical ice grains. 3 is ice grain with optical shape"
             "from Robledano et al. 2023. 1 and 2 is spherical air inclusions"
             "in ice with (1) and without (2) a Fresnel boundary above."
-            "3 is a random mixture of ice and air with exponential CLDs"
-            "(cf Malinka 2014)."
+            "4 is a random mixture of ice and air with exponential CLDs"
+            "(cf Malinka 2014). 5 is air inclusions in ice with a custom"
+            "phase function."
             " (!) Layer 1 is not available with multi-stream solvers."
         ),
     )
@@ -695,7 +696,7 @@ class Land(BaseModel):
             " be directly related to the radius of a spherical air bubble. For"
             " snow surfaces, the specific surface area will be directly related"
             " to the radius of a spherical ice grain if the grain shape "
-            "if spherical."
+            "if spherical (layer type of 0)."
         ),
     )
 
@@ -723,17 +724,6 @@ class Land(BaseModel):
         description="Reflectance of lower boundary of ice/snow column",
         examples=(
             "The reflectance is assumed Lambertian and constant with the wavelength."
-        ),
-    )
-
-    GRAIN_SHAPE: conlist(conint(ge=0, le=1), min_length=1, max_length=100) = Field(
-        description="Ice grain or air bubble shape",
-        examples=(
-            "0 is sphere, 1 corresponds to the 'optical shape' from Robledano "
-            "et al 2023. For ice layers, only the spherical "
-            "shape is available. "
-            "See https://github.com/openosmia/snicar-fx?tab=readme-ov-file#references "
-            "for details."
         ),
     )
 
@@ -873,7 +863,6 @@ class Config(BaseModel):
             self.LAND.DENSITY,
             self.LAND.SPECIFIC_SURFACE_AREA,
             self.LAND.LWC,
-            self.LAND.GRAIN_SHAPE,
         ]
         lengths = {len(lst) for lst in land_lists}
 
