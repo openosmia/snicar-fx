@@ -351,6 +351,7 @@ class Spectral(BaseModel):
         "monochromatic",
         "band-snicar-default",
         "band-srf-solar-weighted-mean",
+        "band-solar-weighted-mean",
         "band-srf-weighted-mean",
         "band-srf-integration",
     ] = Field(

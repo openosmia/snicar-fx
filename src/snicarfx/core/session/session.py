@@ -403,6 +403,18 @@ class Session:
                 # surface irradiance needs to be re-calculated if SZA updated
                 self.solar.set_surface_irradiance()
 
+                # caches need to be re-calcualted if SZA updated
+                for attr in (
+                    "_spectral_response_function_sw_total",
+                    "_spectral_response_function_sw_diff",
+                    "_spectral_response_function_sw_dir",
+                    "_solar_weight_total",
+                    "_solar_weight_diff",
+                    "_solar_weight_dir",
+                ):
+                    if hasattr(self, attr):
+                        delattr(self, attr)
+
                 if "band-" in self.config.SPECTRAL.MODE:
                     self.compute_band_average(components=["solar"])
 
@@ -878,7 +890,7 @@ class Session:
                     np.trapezoid(
                         # (polar, 1, wl, azimuth)
                         var[:, None, :, :]
-                        # (1, 21, wl, 1)
+                        # (1, n_bands, wl, 1)
                         * self._spectral_response_function[None, :, :, None],
                         x=self.config._wavelengths_solar,
                         axis=-2,
@@ -972,7 +984,7 @@ class Session:
             arr_flat = arr.reshape(-1, arr.shape[-1]) if arr.ndim > 1 else arr[None, :]
 
             if name == "total_irradiance":
-                # shape (1, wl) * (21, wl) integ on wl
+                # shape (1, wl) * (n_bands, wl) integ on wl
                 numerator = (
                     self.solar.total_irradiance[None, :]
                     * self._spectral_response_function
@@ -1001,7 +1013,7 @@ class Session:
 
             elif name == "ss_alb":
                 # srf * flux * w * tau
-                # shape  (21, wl) * (lyr, 1, wl) * (lyr, 1, wl) integ on wl
+                # shape  (n_bands, wl) * (lyr, 1, wl) * (lyr, 1, wl) integ on wl
                 numerator = (
                     self._spectral_response_function
                     * arr_flat[:, None, :]
@@ -1017,7 +1029,7 @@ class Session:
 
             elif name == "asm_prm":
                 # srf * flux * g * w * tau
-                # shape (21, wl) * (lyr, 1, wl) * (lyr, 1, wl) * (lyr,
+                # shape (n_bands, wl) * (lyr, 1, wl) * (lyr, 1, wl) * (lyr,
                 # 1, wl) integ on wl
                 numerator = (
                     self._spectral_response_function
@@ -1047,7 +1059,7 @@ class Session:
                 denominator_integral_local = np.ones_like(numerator_integral)
 
                 # proper formula to mix leg coeffs
-                # shape  (21, wl) * (1, lyr, 1, wl) * (1, lyr, 1, wl) integ on wl
+                # shape  (n_bands, wl) * (1, lyr, 1, wl) * (1, lyr, 1, wl) integ on wl
                 # numerator = (
                 #     self._spectral_response_function
                 #     * column.tau.reshape(-1, arr.shape[-1])[None, :, None, :]
@@ -1160,7 +1172,7 @@ class Session:
 
             elif name == "asm_prm":
                 # srf * flux * g * w * tau
-                # shape (21, wl) * (lyr, 1, wl) * (lyr, 1, wl) * (lyr,
+                # shape (n_bands, wl) * (lyr, 1, wl) * (lyr, 1, wl) * (lyr,
                 # 1, wl) integ on wl
                 numerator = (
                     self._spectral_response_function_sw_total
@@ -1211,6 +1223,134 @@ class Session:
                 )
                 numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
                 denominator = self._spectral_response_function_sw_total
+                denominator_integral_local = denominator_integral_total[None, :]
+
+            # Integrate along wavelength axis
+            averaged_rows = numerator_integral / denominator_integral_local
+
+            # Reshape back
+            if arr.ndim > 1:
+                averaged_rows = averaged_rows.reshape(*original_shape, n_bands)
+            else:
+                averaged_rows = averaged_rows.flatten()
+
+            band_means[name] = averaged_rows
+
+        return band_means
+
+    def compute_solar_weighted_average(
+        self, column, wavelengths, band_ranges, var_names
+    ):
+        """
+        Compute bands for each spectral variable by integrating over the
+        solar irradiance.
+
+        Parameters
+        ----------
+        column : LandColumn, AtmosphereColumn or SolarIrradiance
+            Class of the component to update.
+        wavelengths : ndarray
+            Wavelength array used in the simulation.
+        band_ranges : ndarray
+            Bounds and center wavelengths of bands.
+        var_names : list
+            Name of variables to update to bands.
+        """
+
+        band_means = {}
+
+        # Precompute denominator integral
+        denominator_integral_total = np.trapezoid(
+            self._solar_weight_total, x=wavelengths, axis=-1
+        )
+
+        for name in var_names:
+            arr = getattr(column, name)
+
+            n_bands = len(band_ranges)
+            original_shape = arr.shape[:-1] if arr.ndim > 1 else ()
+
+            # Reshape to (n_flat, n_wl) for broadcasting
+            arr_flat = arr.reshape(-1, arr.shape[-1]) if arr.ndim > 1 else arr[None, :]
+
+            if name == "total_irradiance":
+                numerator = self._solar_weight_total
+                numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
+                denominator = self._solar_band_window
+                # Recompute denominator integral for these
+                denominator_integral_local = np.trapezoid(
+                    denominator, x=wavelengths, axis=-1
+                )
+
+            elif name == "direct_beam":
+                numerator = self._solar_weight_dir
+                numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
+                denominator = self._solar_band_window
+                # Recompute denominator integral for these
+                denominator_integral_local = np.trapezoid(
+                    denominator, x=wavelengths, axis=-1
+                )
+
+            elif name == "diffuse":
+                numerator = self._solar_weight_diff
+                numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
+                denominator = self._solar_band_window
+                # Recompute denominator integral for these
+                denominator_integral_local = np.trapezoid(
+                    denominator, x=wavelengths, axis=-1
+                )
+
+            elif name == "ss_alb":
+                # flux * w * tau
+                numerator = (
+                    self._solar_weight_total
+                    * arr_flat[:, None, :]
+                    * column.tau.reshape(-1, arr.shape[-1])[:, None, :]
+                )
+                numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
+                denominator_integral_local = np.trapezoid(
+                    self._solar_weight_total
+                    * column.tau.reshape(-1, arr.shape[-1])[:, None, :],
+                    x=wavelengths,
+                    axis=-1,
+                )
+
+            elif name == "asm_prm":
+                # flux * g * w * tau
+                # shape (n_bands, wl) * (lyr, 1, wl) * (lyr, 1, wl) * (lyr,
+                # 1, wl) integ on wl
+                numerator = (
+                    self._solar_weight_total
+                    * arr_flat[:, None, :]
+                    * column.tau.reshape(-1, arr.shape[-1])[:, None, :]
+                    * column.ss_alb.reshape(-1, arr.shape[-1])[:, None, :]
+                )
+                numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
+                denominator_integral_local = np.trapezoid(
+                    self._solar_weight_total
+                    * column.tau.reshape(-1, arr.shape[-1])[:, None, :]
+                    * column.ss_alb.reshape(-1, arr.shape[-1])[:, None, :],
+                    x=wavelengths,
+                    axis=-1,
+                )[None, :]
+
+            # leg moments are taken at central wl to reduce comp. burden
+            elif name == "legendre_moments":
+                f = scipy.interpolate.interp1d(
+                    self.config._wavelengths_atmosphere,
+                    arr_flat,
+                    axis=1,
+                )
+                arr_flat_interp = f(self.config._wavelengths)
+
+                numerator_integral = arr_flat_interp
+                denominator_integral_local = np.ones_like(numerator_integral)
+
+            elif name in ["tau", "ref_idx_re", "ref_idx_im", "sfc", "asm_prm"]:
+                # weigh all variables with total flux
+                numerator = self._solar_weight_total * arr_flat[:, None, :]
+                numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
+                denominator = self._solar_weight_total
                 denominator_integral_local = denominator_integral_total[None, :]
 
             # Integrate along wavelength axis
@@ -1323,24 +1463,58 @@ class Session:
                     "total_irradiance"
                 ].flatten()
 
-        elif self.config.SPECTRAL.MODE == "band-srf-solar-weighted-mean":
-            # only compute if it hasn't been yet
-            if not hasattr(self, "_spectral_response_function_sw_total"):
-                # cache solar weighted SRF
-                self._spectral_response_function_sw_total = (
-                    self.solar.total_irradiance[None, :]
-                    * self._spectral_response_function
-                )
-                self._spectral_response_function_sw_diff = (
-                    self.solar.diffuse[None, :] * self._spectral_response_function
-                )
-                self._spectral_response_function_sw_dir = (
-                    self.solar.direct_beam[None, :] * self._spectral_response_function
-                )
+        elif self.config.SPECTRAL.MODE in [
+            "band-srf-solar-weighted-mean",
+            "band-solar-weighted-mean",
+        ]:
+            if self.config.SPECTRAL.MODE == "band-srf-solar-weighted-mean":
+                # only compute if it hasn't been yet
+                if not hasattr(self, "_spectral_response_function_sw_total"):
+                    # cache solar weighted SRF
+                    self._spectral_response_function_sw_total = (
+                        self.solar.total_irradiance[None, :]
+                        * self._spectral_response_function
+                    )
+                    self._spectral_response_function_sw_diff = (
+                        self.solar.diffuse[None, :] * self._spectral_response_function
+                    )
+                    self._spectral_response_function_sw_dir = (
+                        self.solar.direct_beam[None, :]
+                        * self._spectral_response_function
+                    )
+
+                # resolve method once to avoid repeating the mode check
+                compute_weighted_average = self.compute_srf_solar_weighted_average
+
+            elif self.config.SPECTRAL.MODE == "band-solar-weighted-mean":
+                # only compute if it hasn't been yet
+                if not hasattr(self, "_solar_weight_total"):
+                    # cache solar weights
+                    wl = self.config._wavelengths_solar
+
+                    lower = self._band_ranges[:, 0][:, None]
+                    upper = self._band_ranges[:, 1][:, None]
+
+                    self._solar_band_window = (
+                        (wl[None, :] >= lower) & (wl[None, :] <= upper)
+                    ).astype(float)
+
+                    self._solar_weight_total = (
+                        self.solar.total_irradiance[None, :] * self._solar_band_window
+                    )
+                    self._solar_weight_diff = (
+                        self.solar.diffuse[None, :] * self._solar_band_window
+                    )
+                    self._solar_weight_dir = (
+                        self.solar.direct_beam[None, :] * self._solar_band_window
+                    )
+
+                # resolve method once to avoid repeating the mode check
+                compute_weighted_average = self.compute_solar_weighted_average
 
             # average atmosphere variables
             if self.config.SOLVER.ATMOSPHERE_COUPLING and "atmosphere" in components:
-                atmosphere_weighted_means = self.compute_srf_solar_weighted_average(
+                atmosphere_weighted_means = compute_weighted_average(
                     self.atmosphere,
                     self.config._wavelengths_atmosphere,
                     self._band_ranges,
@@ -1354,7 +1528,7 @@ class Session:
 
             if "land" in components:
                 if self.config.SOLVER.TYPE == "two-stream-ad":
-                    land_weighted_means = self.compute_srf_solar_weighted_average(
+                    land_weighted_means = compute_weighted_average(
                         self.land,
                         self.config._wavelengths_land,
                         self._band_ranges,
@@ -1376,7 +1550,7 @@ class Session:
 
                 else:
                     # average land variables
-                    land_weighted_means = self.compute_srf_solar_weighted_average(
+                    land_weighted_means = compute_weighted_average(
                         self.land,
                         self.config._wavelengths_land,
                         self._band_ranges,
@@ -1391,7 +1565,7 @@ class Session:
                     self.land.legendre_moments = land_weighted_means["legendre_moments"]
 
             if "solar" in components:
-                solar_weighted_means = self.compute_srf_solar_weighted_average(
+                solar_weighted_means = compute_weighted_average(
                     self.solar,
                     self.config._wavelengths_solar,
                     self._band_ranges,
