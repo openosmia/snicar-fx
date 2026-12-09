@@ -78,7 +78,7 @@ class _TwoStreamSolverAD:
 
     """
 
-    def __init__(self, column, irradiance):
+    def __init__(self, column, irradiance, config):
         """
         Initialize the radiative transfer solver.
 
@@ -101,9 +101,9 @@ class _TwoStreamSolverAD:
 
         self.cos_sza = np.cos(np.deg2rad(np.rint(irradiance.sza)))
 
-        self.wavelengths = self.column._wavelengths
+        self.wavelengths = config._wavelengths
 
-        self.nbr_wvl = column.nbr_wvl
+        self.nbr_wvl = len(self.wavelengths)
 
         # cos beam angle = incident beam
         self.mu0 = self.cos_sza * np.ones(self.nbr_wvl)
@@ -114,7 +114,7 @@ class _TwoStreamSolverAD:
         # exp(-500)  # min value > 0 to avoid error
         self.exp_min = 1e-5
 
-        self.nr = np.zeros(shape=self.nbr_wvl)
+        # self.nr = np.zeros(shape=self.nbr_wvl)
 
         # ice-adjusted real refractive index
         temp1 = (
@@ -127,6 +127,7 @@ class _TwoStreamSolverAD:
             - column.ref_idx_im**2
             - np.sin(np.arccos(self.cos_sza)) ** 2
         )
+
         self.nr = (np.sqrt(2) / 2) * (
             temp1 + (temp2**2 + 4 * column.ref_idx_re**2 * column.ref_idx_im**2) ** 0.5
         ) ** 0.5
@@ -739,7 +740,7 @@ class _TwoStreamSolverAD:
         return results
 
 
-def solve_two_stream_rt_ad(column, irradiance):
+def solve_two_stream_rt_ad(column, irradiance, config):
     """
     Solve radiative transfer through a layered snow/ice column using the
     two-stream Delta-Eddington adding doubling solver from Briegleb and Light
@@ -772,7 +773,7 @@ def solve_two_stream_rt_ad(column, irradiance):
 
     """
 
-    ads = _TwoStreamSolverAD(column, irradiance)
+    ads = _TwoStreamSolverAD(column, irradiance, config)
 
     # initialize reflection and transmission at top interface
     ads.trntdr[:, 0] = 1

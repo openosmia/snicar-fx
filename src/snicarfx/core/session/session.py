@@ -169,9 +169,14 @@ class Session:
                 self.config._wavelengths = centre
 
                 self._band_ranges = np.column_stack((lower, upper, centre))
+
+                if self.config.SPECTRAL.MODE == "band-snicar-default":
+                    self.config._wavelengths_land = centre
+
                 return
 
             srf_base_path = f"{self.config._ROOT_PATH}/data/satellite_SRFs"
+
             if self.config.SPECTRAL.RESOLUTION == "SENTINEL-3-OLCI":
                 srf_file_path = f"{srf_base_path}/S3A_OL_SRF_20160713_mean_rsr.nc4"
 
@@ -244,6 +249,9 @@ class Session:
                     for band_number in range(self._band_ranges.shape[0])
                 ]
             )
+
+            if self.config.SPECTRAL.MODE == "band-snicar-default":
+                self.config._wavelengths_land = ds.srf_centre_wavelength.values
 
     def _prepare_updates(self, kwargs, allowed_fields):
         """
@@ -637,7 +645,7 @@ class Session:
         """
 
         if self.config.SOLVER.TYPE == "two-stream-ad":
-            self.outputs = solve_two_stream_rt_ad(self.land, self.solar)
+            self.outputs = solve_two_stream_rt_ad(self.land, self.solar, self.config)
             # return outputs as a metadata-rich xarray dataset
             if to_xarray:
                 self.outputs = self.format_twostream_results_to_xarray()
