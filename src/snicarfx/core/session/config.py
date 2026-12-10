@@ -354,6 +354,7 @@ class Spectral(BaseModel):
         "band-solar-weighted-mean",
         "band-srf-weighted-mean",
         "band-srf-integration",
+        "band-solar-integration",
     ] = Field(
         description="Type of spectral mode in calculations",
         examples=(
@@ -369,8 +370,10 @@ class Spectral(BaseModel):
             "atmosphere/land/solar properties using the satellite response "
             "function for each band, except for the Legendre moments which are "
             "taken at the central wavelength. 'band-srf-integration' applies "
-            "the satellite response function after solving at 1cm-1 resolution "
-            "(! it is computationally very expensive)."
+            "the satellite response function after solving at 1cm-1 resolution. "
+            "'band-solar-integration' applies a solar-weighted integration after "
+            "solving at 1cm-1 resolution."
+            "(! integration modes are computationally very expensive)."
         ),
     )
 

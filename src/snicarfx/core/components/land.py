@@ -36,8 +36,10 @@ class LandColumn:
         Liquid water content fraction for each layer.
     ssa : list
         Specific surface area of snow or ice in each layer (m2/kg).
-    sfc : float
+    sfc_val : float
         Albedo of underlying surface (wavelength independent).
+    sfc : ndarray
+        Albedo of underlying surface (wavelength dependent).
     n_expansion : int or None
         Order of expansion of the phase function (None for two-stream).
     ref_idx_re : ndarray
@@ -96,7 +98,7 @@ class LandColumn:
         self.ROOT_PATH = config._ROOT_PATH
         self._wavelengths = config._wavelengths_land * 1e-9
         self.nbr_wvl = len(self._wavelengths)
-
+        self.sfc_val = config.LAND.SFC
         self.layer_type = config.LAND.LAYER_TYPE
         self.nbr_lyr = len(self.layer_type)
         self.thickness_profile = config.LAND.THICKNESS
@@ -104,14 +106,15 @@ class LandColumn:
         self.rf_type = config.LAND.RF_TYPE
         self.lwc = config.LAND.LWC
         self.ssa = config.LAND.SPECIFIC_SURFACE_AREA
-        self.sfc = np.ones(self.nbr_wvl) * config.LAND.SFC
         self.n_expansion = None
 
-        self.set_refractive_index()
-
         if "two-stream" in config.SOLVER.TYPE:
+            self.load_diffuse_fresnel_coeffs()
             self.set_diffuse_fresnel_coeffs()
 
+        self.load_refractive_index()
+        self.set_refractive_index()
+        self.set_underlying_albedo()
         self.set_column_ops_without_laps()
 
         if config.LAND.LIGHT_ABSORBING_PARTICLES is not None:
@@ -123,39 +126,57 @@ class LandColumn:
             self.n_expansion = config.SOLVER.N_LEGENDRE_MOMENTS
             self.set_legendre_moments()
 
+    def load_refractive_index(self):
+        """
+        Load high resolution refractive indices.
+
+        """
+
+        self.refidx_highres = xr.open_dataset(
+            f"{self.ROOT_PATH}/data/refractive_indices/refractive_indices.nc"
+        )
+
+    def load_diffuse_fresnel_coeffs(self):
+        """
+        Load high resolution diffuse fresnel coefficients.
+
+        """
+
+        self.fresnel_diffuse_highres = xr.open_dataset(
+            f"{self.ROOT_PATH}/data/fresnel_coefficients/fresnel_diffuse_coefficients.nc"
+        )
+
+    def set_underlying_albedo(self):
+        """
+        Set spectrally-defined underlying albedo.
+
+        """
+
+        self.sfc = np.ones(self.nbr_wvl) * self.sfc_val
+
     def set_refractive_index(self):
         """
-        Load and set refractive indices.
+        Set refractive indices.
 
-        This method loads high-resolution ice/water refractive index
-        and interpolates them to the required spectral resolution.
+        This method interpolates high-resolution ice/water refractive index
+        to the required spectral resolution and selects de required source.
         """
 
-        refidx_file = xr.open_dataset(
-            f"{self.ROOT_PATH}/data/refractive_indices/refractive_indices.nc"
-        ).interp(wvl=self._wavelengths)
-        self.ref_idx_re = refidx_file[str("re_" + self.rf_type)].values
-        self.ref_idx_im = refidx_file[str("im_" + self.rf_type)].values
-        self.ref_idx_im_water = refidx_file["im_Row20"].values
+        ref_idx_interp = self.refidx_highres.interp(wvl=self._wavelengths)
+        self.ref_idx_re = ref_idx_interp[str("re_" + self.rf_type)].values
+        self.ref_idx_im = ref_idx_interp[str("im_" + self.rf_type)].values
+        self.ref_idx_im_water = ref_idx_interp["im_Row20"].values
 
     def set_diffuse_fresnel_coeffs(self):
         """
-        Load and set diffuse Fresnel coefficients.
+        Set diffuse Fresnel coefficients.
 
-        This method loads high-resolution diffuse Fresnel reflection
-        coefficients, and interpolates them to the required spectral
-        resolution.
+        This method interpolates high-resolution diffuse Fresnel reflection
+        coefficients to the required spectral resolution.
         """
-
-        fresnel_diffuse_file = xr.open_dataset(
-            f"{self.ROOT_PATH}/data/fresnel_coefficients/fresnel_diffuse_coefficients.nc"
-        ).interp(wvl=self._wavelengths)
-        self.fl_r_dif_a = fresnel_diffuse_file[
-            str("R_dif_fa_ice_" + self.rf_type)
-        ].values
-        self.fl_r_dif_b = fresnel_diffuse_file[
-            str("R_dif_fb_ice_" + self.rf_type)
-        ].values
+        fnl_interp = self.fresnel_diffuse_highres.interp(wvl=self._wavelengths)
+        self.fl_r_dif_a = fnl_interp[str("R_dif_fa_ice_" + self.rf_type)].values
+        self.fl_r_dif_b = fnl_interp[str("R_dif_fb_ice_" + self.rf_type)].values
 
     def load_legendre_moments_malinka2014(self):
         """

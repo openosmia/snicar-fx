@@ -54,12 +54,10 @@ def test_twostreams_outputs(
 
     layer_type, density, radius, sza, bc, thickness_profile, direct = params_twostream
 
-    land = copy.deepcopy(session_twostream.land)
-    solar = copy.deepcopy(session_twostream.solar)
-
     # Setup inputs
     land = session_twostream.land
     solar = session_twostream.solar
+    config = session_twostream.config
 
     # # calculate solar
     solar.sza = sza
@@ -117,7 +115,7 @@ def test_twostreams_outputs(
     land.update_column_ops_with_laps()
 
     # solve RTE
-    outputs = solve_two_stream_rt_ad(land, solar)
+    outputs = solve_two_stream_rt_ad(land, solar, config)
 
     # spectral albedo only until 2705nm for now, as the asymmetry parameter is
     # clipped to 0.99 in SNICAR-ADv4 but not in snicar-fx, producing larger

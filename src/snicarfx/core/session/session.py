@@ -161,14 +161,21 @@ class Session:
                     (wavelength_1cm_m1[:, None] >= lower)
                     & (wavelength_1cm_m1[:, None] <= upper)
                 ).any(axis=1)
+
                 restricted_wavelength_1cm_m1 = wavelength_1cm_m1[mask]
 
                 self.config._wavelengths_solar = restricted_wavelength_1cm_m1
                 self.config._wavelengths_atmosphere = restricted_wavelength_1cm_m1
                 self.config._wavelengths_land = restricted_wavelength_1cm_m1
-                self.config._wavelengths = centre
-
                 self._band_ranges = np.column_stack((lower, upper, centre))
+
+                if self.config.SPECTRAL.MODE in [
+                    "monochromatic",
+                    "band-solar-integration",
+                ]:
+                    self.config._wavelengths = restricted_wavelength_1cm_m1
+                else:
+                    self.config._wavelengths = centre
 
                 if self.config.SPECTRAL.MODE == "band-snicar-default":
                     self.config._wavelengths_land = centre
@@ -525,7 +532,6 @@ class Session:
         if validate:
             allowed_fields = {
                 "LAYER_TYPE",
-                "GRAIN_SHAPE",
                 "RF_TYPE",
                 "LWC",
                 "THICKNESS",
@@ -560,13 +566,8 @@ class Session:
                 self.land.ssa = updates["SPECIFIC_SURFACE_AREA"]
             if "LWC" in updates:
                 self.land.lwc = updates["LWC"]
-            if "GRAIN_SHAPE" in updates:
-                self.land.grain_shape = updates["GRAIN_SHAPE"]
             if "RF_TYPE" in updates:
                 self.land.rf_type = updates["RF_TYPE"]
-                self.land.set_refractive_index()
-                if self.config.SOLVER.TYPE == "two-stream-ad":
-                    self.land.set_diffuse_fresnel_coeffs()
 
             if "LIGHT_ABSORBING_PARTICLES" in updates:
                 self.land.lap_concentrations = (
@@ -579,7 +580,11 @@ class Session:
                     * 1e-9
                 ).T
 
-            # all allowed parameters require to re-calculate clean column ops
+            # all allowed parameters require to re-calculate ridx and ops
+            if self.config.SOLVER.TYPE == "two-stream-ad":
+                self.land.set_underlying_albedo()
+                self.land.set_diffuse_fresnel_coeffs()
+            self.land.set_refractive_index()
             self.land.set_column_ops_without_laps()
 
             # if there are particles we need to update the properties even if
@@ -646,6 +651,11 @@ class Session:
 
         if self.config.SOLVER.TYPE == "two-stream-ad":
             self.outputs = solve_two_stream_rt_ad(self.land, self.solar, self.config)
+            if self.config.SPECTRAL.MODE == "band-srf-integration":
+                self.apply_spectral_response_function()
+            elif self.config.SPECTRAL.MODE == "band-solar-integration":
+                self.apply_solar_integration()
+
             # return outputs as a metadata-rich xarray dataset
             if to_xarray:
                 self.outputs = self.format_twostream_results_to_xarray()
@@ -660,6 +670,8 @@ class Session:
 
             if self.config.SPECTRAL.MODE == "band-srf-integration":
                 self.apply_spectral_response_function()
+            elif self.config.SPECTRAL.MODE == "band-solar-integration":
+                self.apply_solar_integration()
 
             # return outputs as a metadata-rich xarray dataset
             if to_xarray:
@@ -683,6 +695,8 @@ class Session:
 
             if self.config.SPECTRAL.MODE == "band-srf-integration":
                 self.apply_spectral_response_function()
+            elif self.config.SPECTRAL.MODE == "band-solar-integration":
+                self.apply_solar_integration()
 
             # return outputs as a metadata-rich xarray dataset
             if to_xarray:
@@ -720,7 +734,7 @@ class Session:
                 "wavelength": (
                     self._band_ranges[:, -1]
                     if "band-" in self.config.SPECTRAL.MODE
-                    else self.config._wavelengths_land
+                    else self.config._wavelengths
                 ),
                 "layer": np.arange(len(self.outputs["absorbed_flux_fraction"])),
             },
@@ -910,6 +924,63 @@ class Session:
                     )[None, :, None]
                 )
 
+    def apply_solar_integration(self) -> None:
+        """
+        Apply solar-weighted integration of user-defined bands.
+        """
+        band_array = (
+            np.array(
+                (self.config._wavelengths_solar[:, None] > self._band_ranges[:, 0])
+                & (self.config._wavelengths_solar[:, None] < self._band_ranges[:, 1])
+            )
+            .astype(np.int32)
+            .T
+        )
+
+        denom = np.trapezoid(
+            self.solar.total_irradiance[None, :] * band_array,
+            x=self.config._wavelengths_solar,
+            axis=-1,
+        )
+
+        for key, var in self.outputs.items():
+            if any(tag in key for tag in ["albedo_"]):
+                # wvl * wvl * (band, wvl)
+                self.outputs[key] = (
+                    np.trapezoid(
+                        var * self.solar.total_irradiance * band_array,
+                        x=self.config._wavelengths_solar,
+                        axis=-1,
+                    )
+                    / denom
+                )
+
+            elif any(tag in key for tag in ["m0"]):
+                # (polar, None, wl) * (None, bands, wl) * (None, bands, wl)
+                self.outputs[key] = (
+                    np.trapezoid(
+                        var[:, None, :]
+                        * self.solar.total_irradiance[None, None, :]
+                        * band_array[None, :, :],
+                        x=self.config._wavelengths_solar,
+                        axis=-1,
+                    )
+                    / denom
+                )
+
+            elif any(tag in key for tag in ["directional_"]):
+                self.outputs[key] = (
+                    np.trapezoid(
+                        # (polar, None, wl, azimuth), (None, n_bands, wl, None)
+                        var[:, None, :, :]
+                        * self.solar.total_irradiance[None, None, :, None]
+                        * band_array[None, :, :, None],
+                        x=self.config._wavelengths_solar,
+                        axis=-2,
+                    )
+                    / denom[None, :, None]
+                )
+
     def compute_flat_band_average(self, component, wavelengths, band_ranges, var_names):
         """
         Compute band averages of each spectral variable along the wavelength axis.
@@ -1083,7 +1154,13 @@ class Session:
                 #     axis=-1,
                 # )
 
-            elif name in ["ref_idx_re", "ref_idx_im", "sfc"]:
+            elif name in [
+                "ref_idx_re",
+                "ref_idx_im",
+                "sfc",
+                "fl_r_dif_a",
+                "fl_r_dif_b",
+            ]:
                 # weigh with srf * total flux
                 numerator = self._spectral_response_function * arr_flat[:, None, :]
                 numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
@@ -1224,7 +1301,14 @@ class Session:
                 #     axis=-1,
                 # )
 
-            elif name in ["tau", "ref_idx_re", "ref_idx_im", "sfc", "asm_prm"]:
+            elif name in [
+                "tau",
+                "ref_idx_re",
+                "ref_idx_im",
+                "sfc",
+                "fl_r_dif_a",
+                "fl_r_dif_b",
+            ]:
                 # weigh all variables with srf * total flux
                 numerator = (
                     self._spectral_response_function_sw_total * arr_flat[:, None, :]
@@ -1354,7 +1438,14 @@ class Session:
                 numerator_integral = arr_flat_interp
                 denominator_integral_local = np.ones_like(numerator_integral)
 
-            elif name in ["tau", "ref_idx_re", "ref_idx_im", "sfc", "asm_prm"]:
+            elif name in [
+                "tau",
+                "ref_idx_re",
+                "ref_idx_im",
+                "sfc",
+                "fl_r_dif_a",
+                "fl_r_dif_b",
+            ]:
                 # weigh all variables with total flux
                 numerator = self._solar_weight_total * arr_flat[:, None, :]
                 numerator_integral = np.trapezoid(numerator, x=wavelengths, axis=-1)
@@ -1429,6 +1520,8 @@ class Session:
                         var_names=[
                             "ref_idx_re",
                             "ref_idx_im",
+                            "fl_r_dif_b",
+                            "fl_r_dif_a",
                             "sfc",
                             "tau",
                             "ss_alb",
@@ -1437,6 +1530,8 @@ class Session:
                     )
                     self.land.ref_idx_re = land_weighted_means["ref_idx_re"]
                     self.land.ref_idx_im = land_weighted_means["ref_idx_im"]
+                    self.land.fl_r_dif_a = land_weighted_means["fl_r_dif_a"]
+                    self.land.fl_r_dif_b = land_weighted_means["fl_r_dif_b"]
                     self.land.tau = land_weighted_means["tau"]
                     self.land.ss_alb = land_weighted_means["ss_alb"]
                     self.land.asm_prm = land_weighted_means["asm_prm"]
@@ -1543,6 +1638,8 @@ class Session:
                         var_names=[
                             "ref_idx_re",
                             "ref_idx_im",
+                            "fl_r_dif_b",
+                            "fl_r_dif_a",
                             "sfc",
                             "tau",
                             "ss_alb",
@@ -1551,6 +1648,8 @@ class Session:
                     )
                     self.land.ref_idx_re = land_weighted_means["ref_idx_re"]
                     self.land.ref_idx_im = land_weighted_means["ref_idx_im"]
+                    self.land.fl_r_dif_a = land_weighted_means["fl_r_dif_a"]
+                    self.land.fl_r_dif_b = land_weighted_means["fl_r_dif_b"]
                     self.land.tau = land_weighted_means["tau"]
                     self.land.ss_alb = land_weighted_means["ss_alb"]
                     self.land.asm_prm = land_weighted_means["asm_prm"]
